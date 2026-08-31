@@ -806,22 +806,55 @@ void publishRgb(capture_Image_List_t *stream) {
 
     cv::Mat decoded_image;
     std::vector<uint8_t> raw_data;
+    const char* actual_compressed_format = "nv12";
 
-    if (image.format == LIDAR_RGB_FMT_NV12) {
+    if (!image.pAddr || image.length < 2 || image.width == 0 || image.height == 0) {
+        #ifdef ROS2
+            RCLCPP_WARN(rclcpp::get_logger("publishRgb"),
+                        "Invalid RGB frame: ptr=%p length=%u size=%ux%u format=%u",
+                        image.pAddr, image.length, image.width, image.height, image.format);
+        #else
+            ROS_WARN("Invalid RGB frame: ptr=%p length=%u size=%ux%u format=%u",
+                     image.pAddr, image.length, image.width, image.height, image.format);
+        #endif
+        return;
+    }
+
+    const auto* image_data = static_cast<const uint8_t*>(image.pAddr);
+    const bool has_jpeg_magic = image_data[0] == 0xFF && image_data[1] == 0xD8;
+
+    // The SDK owns image.pAddr. Copy it before OpenCV starts parallel processing.
+    raw_data.assign(image_data, image_data + image.length);
+
+    // Prefer content detection because some SDK/firmware combinations report
+    // JPEG payloads as LIDAR_RGB_FMT_NV12.
+    if (has_jpeg_magic) {
+        decoded_image = cv::imdecode(raw_data, cv::IMREAD_COLOR);
+        actual_compressed_format = "jpeg";
+    } else if (image.format == LIDAR_RGB_FMT_NV12) {
         // NV12 format: Y plane (width*height) + interleaved UV plane (width*height/2)
         // Total size = width * height * 3 / 2
-        cv::Mat nv12_mat(image.height * 3 / 2, image.width, CV_8UC1, image.pAddr);
-        cv::cvtColor(nv12_mat, decoded_image, cv::COLOR_YUV2BGR_NV12);
+        const size_t expected_size = static_cast<size_t>(image.width) *
+                                     static_cast<size_t>(image.height) * 3 / 2;
+        if ((image.width % 2) != 0 || (image.height % 2) != 0 ||
+            static_cast<size_t>(image.length) < expected_size) {
+            #ifdef ROS2
+                RCLCPP_WARN(rclcpp::get_logger("publishRgb"),
+                            "Invalid NV12 frame: length=%u expected>=%zu size=%ux%u",
+                            image.length, expected_size, image.width, image.height);
+            #else
+                ROS_WARN("Invalid NV12 frame: length=%u expected>=%zu size=%ux%u",
+                         image.length, expected_size, image.width, image.height);
+            #endif
+            return;
+        }
 
-        // Store raw NV12 data for logging
-        raw_data.assign(static_cast<uint8_t*>(image.pAddr),
-                        static_cast<uint8_t*>(image.pAddr) + image.length);
+        cv::Mat nv12_mat(image.height * 3 / 2, image.width, CV_8UC1, raw_data.data());
+        cv::cvtColor(nv12_mat, decoded_image, cv::COLOR_YUV2BGR_NV12);
     } else {
         // MJPEG format: decode JPEG data to bgr8
-        std::vector<uint8_t> jpeg_data(static_cast<uint8_t*>(image.pAddr),
-                                        static_cast<uint8_t*>(image.pAddr) + image.length);
-        decoded_image = cv::imdecode(jpeg_data, cv::IMREAD_COLOR);
-        raw_data = std::move(jpeg_data);
+        decoded_image = cv::imdecode(raw_data, cv::IMREAD_COLOR);
+        actual_compressed_format = "jpeg";
     }
 
     if (decoded_image.empty()) {
@@ -893,11 +926,7 @@ void publishRgb(capture_Image_List_t *stream) {
         // Compressed image: MJPEG uses original JPEG data; NV12 publishes raw NV12 bytes
         sensor_msgs::msg::CompressedImage compressed_msg;
         compressed_msg.header.stamp = make_aligned_stamp(stream->imageList[0].timestamp, node_);
-        if (image.format == LIDAR_RGB_FMT_NV12) {
-            compressed_msg.format = "nv12";
-        } else {
-            compressed_msg.format = "jpeg";
-        }
+        compressed_msg.format = actual_compressed_format;
         compressed_msg.data = raw_data;
         compressed_rgb_pub_->publish(compressed_msg);
     }
@@ -911,11 +940,7 @@ void publishRgb(capture_Image_List_t *stream) {
         // Compressed image: MJPEG uses original JPEG data; NV12 publishes raw NV12 bytes
         sensor_msgs::CompressedImagePtr compressed_msg(new sensor_msgs::CompressedImage());
         compressed_msg->header.stamp = make_aligned_stamp(stream->imageList[0].timestamp);
-        if (image.format == LIDAR_RGB_FMT_NV12) {
-            compressed_msg->format = "nv12";
-        } else {
-            compressed_msg->format = "jpeg";
-        }
+        compressed_msg->format = actual_compressed_format;
         compressed_msg->data = raw_data;
         compressed_rgb_pub_.publish(compressed_msg);
     }
