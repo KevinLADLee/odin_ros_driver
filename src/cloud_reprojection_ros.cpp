@@ -13,6 +13,7 @@ limitations under the License.
 
 #include "cloud_reprojection_ros_node.hpp"
 #include "odin_calib_path.h"
+#include "odin_frame_names.h"
 
 #include <fstream>
 #include <sys/stat.h>
@@ -83,6 +84,11 @@ CloudReprojectionRosNode::CloudReprojectionRosNode(const rclcpp::NodeOptions& op
 void CloudReprojectionRosNode::loadParameters()
 {
     // Declare and get parameters
+    rcl_interfaces::msg::ParameterDescriptor descriptor;
+    descriptor.read_only = true;
+    this->declare_parameter<std::string>("frame_prefix", "odin1_", descriptor);
+    // Reject invalid prefixes before subscriptions start.
+    odin_ros_driver::FrameNames(this->get_parameter("frame_prefix").as_string());
     this->declare_parameter<std::string>("cloud_slam_topic", "/odin1/cloud_slam");
     this->declare_parameter<std::string>("odometry_topic", "/odin1/odometry");
     this->declare_parameter<std::string>("wiwc_topic", "/odin1/wiwc");
@@ -242,7 +248,10 @@ void CloudReprojectionRosNode::syncCallback(
 
     cv::Mat reprojected_img = reprojector_->reprojectCloud(cloud_odom, odom_pose);
 
-    auto img_msg = cv_bridge::CvImage(cloud_msg->header, "bgr8", reprojected_img).toImageMsg();
+    auto image_header = cloud_msg->header;
+    image_header.frame_id = odin_ros_driver::FrameNames(
+        this->get_parameter("frame_prefix").as_string()).get("camera_0");
+    auto img_msg = cv_bridge::CvImage(image_header, "bgr8", reprojected_img).toImageMsg();
     reprojected_image_pub_.publish(*img_msg);
 }
 

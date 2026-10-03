@@ -57,6 +57,7 @@ limitations under the License.
 #include <yaml-cpp/yaml.h>
 #include "polynomial_camera.hpp"
 #include "camera_pose_visualization.h"
+#include "odin_frame_names.h"
 
 struct CameraParams {
     int width, height;
@@ -262,6 +263,11 @@ public:
     #ifdef ROS2
         MultiSensorPublisher(rclcpp::Node::SharedPtr node)
             : node_(node),cameraposevisual_ {1.0f, 0.0f, 0.0f, 1.0f} {
+            rcl_interfaces::msg::ParameterDescriptor descriptor;
+            descriptor.read_only = true;
+            descriptor.description = "Prefix for every Odin TF and message frame ID";
+            frame_names_ = odin_ros_driver::FrameNames(
+                node_->declare_parameter<std::string>("frame_prefix", "odin1_", descriptor));
             initialize_publishers();
             // initialize_data_logger();
         }
@@ -322,7 +328,7 @@ public:
         #else
             imu_msg.header.stamp = make_aligned_stamp(stream->stamp);
         #endif
-        imu_msg.header.frame_id = "imu";
+        imu_msg.header.frame_id = frame_names_.get("imu");
 
         imu_msg.linear_acceleration.y = -1 * stream->accel_x;
         imu_msg.linear_acceleration.x = stream->accel_y;
@@ -578,7 +584,7 @@ void process_pair(const ImageConstPtr &rgb_msg, const PointCloud2ConstPtr &pcd_m
          
         // Create and publish RGB point cloud
         PointCloud2Msg output_msg;
-        output_msg.header.frame_id = "lidar";
+        output_msg.header.frame_id = frame_names_.get("lidar");
         output_msg.header.stamp = rgb_msg->header.stamp; // Use original image timestamp
         output_msg.height = 1;
         output_msg.width = valid_point_num;
@@ -647,7 +653,7 @@ void publishIntensityCloud(capture_Image_List_t* stream, int idx)
     #endif
 
     // Set message header
-    msg->header.frame_id = "lidar";
+    msg->header.frame_id = frame_names_.get("lidar");
     #ifdef ROS2
         msg->header.stamp = make_aligned_stamp(cloud.timestamp, node_);
     #else
@@ -777,7 +783,7 @@ void publishGrayUInt8(capture_Image_List_t *stream, int idx) {
     #else
         msg.header.stamp = make_aligned_stamp(stream->imageList[idx].timestamp);
     #endif
-    msg.header.frame_id = "map";
+    msg.header.frame_id = frame_names_.get("lidar");
 
     int width = stream->imageList[idx].width;
     int height = stream->imageList[idx].height;
@@ -839,6 +845,7 @@ void publishRgb(capture_Image_List_t *stream) {
     #else
         cv_image.header.stamp = make_aligned_stamp(stream->imageList[0].timestamp);
     #endif
+    cv_image.header.frame_id = frame_names_.get("camera_0");
     cv_image.encoding = "bgr8";
     cv_image.image = decoded_image;
 
@@ -879,6 +886,7 @@ void publishRgb(capture_Image_List_t *stream) {
         #else
             cv_undistorted_image.header.stamp = make_aligned_stamp(stream->imageList[0].timestamp);
         #endif
+        cv_undistorted_image.header.frame_id = frame_names_.get("camera_0");
         cv_undistorted_image.encoding = "bgr8";
         cv_undistorted_image.image = undistorted_image;
     }
@@ -893,6 +901,7 @@ void publishRgb(capture_Image_List_t *stream) {
         // Compressed image: MJPEG uses original JPEG data; NV12 publishes raw NV12 bytes
         sensor_msgs::msg::CompressedImage compressed_msg;
         compressed_msg.header.stamp = make_aligned_stamp(stream->imageList[0].timestamp, node_);
+        compressed_msg.header.frame_id = frame_names_.get("camera_0");
         if (image.format == LIDAR_RGB_FMT_NV12) {
             compressed_msg.format = "nv12";
         } else {
@@ -911,6 +920,7 @@ void publishRgb(capture_Image_List_t *stream) {
         // Compressed image: MJPEG uses original JPEG data; NV12 publishes raw NV12 bytes
         sensor_msgs::CompressedImagePtr compressed_msg(new sensor_msgs::CompressedImage());
         compressed_msg->header.stamp = make_aligned_stamp(stream->imageList[0].timestamp);
+        compressed_msg->header.frame_id = frame_names_.get("camera_0");
         if (image.format == LIDAR_RGB_FMT_NV12) {
             compressed_msg->format = "nv12";
         } else {
@@ -928,7 +938,7 @@ void publishRgb(capture_Image_List_t *stream) {
     {
         #ifdef ROS2
                 sensor_msgs::msg::PointCloud2 msg;
-                msg.header.frame_id = "odom";
+                msg.header.frame_id = frame_names_.get("odom");
                 msg.header.stamp = make_aligned_stamp(stream->imageList[0].timestamp, node_);
 
                 //RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Point cloudrgba %ld",stream->imageList[0].timestamp);
@@ -956,7 +966,7 @@ void publishRgb(capture_Image_List_t *stream) {
                 sensor_msgs::PointCloud2Iterator<float> iter_rgb(msg, "rgb");
         #else
             sensor_msgs::PointCloud2 msg;
-            msg.header.frame_id = "odom";
+            msg.header.frame_id = frame_names_.get("odom");
             msg.header.stamp = make_aligned_stamp(stream->imageList[0].timestamp);
             
             size_t pt_size = sizeof(int32_t) * 3 + sizeof(int32_t) * 4;
@@ -1204,11 +1214,11 @@ void publishRgb(capture_Image_List_t *stream) {
 #ifdef ROS2
         auto msg = nav_msgs::msg::Odometry();
         msg.header.stamp = make_aligned_stamp(odom_data->timestamp_ns, node_);
-        msg.header.frame_id = "odom";
+        msg.header.frame_id = frame_names_.get("odom");
 #else
         nav_msgs::Odometry msg;
         msg.header.stamp = make_aligned_stamp(odom_data->timestamp_ns);
-        msg.header.frame_id = "odom";
+        msg.header.frame_id = frame_names_.get("odom");
 #endif
         
         // Store T_CL in pose.covariance (first 16 elements)
@@ -1283,8 +1293,8 @@ void publishRgb(capture_Image_List_t *stream) {
             ros::Odometry msg;
 #endif
         
-            msg.header.frame_id = "odom";
-            msg.child_frame_id = "imu";
+            msg.header.frame_id = frame_names_.get("odom");
+            msg.child_frame_id = frame_names_.get("imu");
 
             //RCLCPP_INFO(rclcpp::get_logger("device_cb"), "odom %ld",odom_data->timestamp_ns);
 
@@ -1375,8 +1385,8 @@ void publishRgb(capture_Image_List_t *stream) {
                     if (getRosNodeControl()->sendOdomBaseLinkTF()) {
                         geometry_msgs::msg::TransformStamped transformStamped;
                         transformStamped.header.stamp = msg.header.stamp;
-                        transformStamped.header.frame_id = "odom";
-                        transformStamped.child_frame_id = "imu";
+                        transformStamped.header.frame_id = frame_names_.get("odom");
+                        transformStamped.child_frame_id = frame_names_.get("imu");
                         transformStamped.transform.translation.x = msg.pose.pose.position.x;
                         transformStamped.transform.translation.y = msg.pose.pose.position.y;
                         transformStamped.transform.translation.z = msg.pose.pose.position.z;
@@ -1420,8 +1430,8 @@ void publishRgb(capture_Image_List_t *stream) {
                                 q_til.normalize();
 
                                 geometry_msgs::msg::TransformStamped tf_til;
-                                tf_til.header.frame_id = "imu";
-                                tf_til.child_frame_id = "lidar";
+                                tf_til.header.frame_id = frame_names_.get("imu");
+                                tf_til.child_frame_id = frame_names_.get("lidar");
                                 tf_til.transform.translation.x = cached_T_base_lidar_(0, 3);
                                 tf_til.transform.translation.y = cached_T_base_lidar_(1, 3);
                                 tf_til.transform.translation.z = cached_T_base_lidar_(2, 3);
@@ -1450,8 +1460,8 @@ void publishRgb(capture_Image_List_t *stream) {
                                 q_wc.normalize();
 
                                 geometry_msgs::msg::TransformStamped tf_wc;
-                                tf_wc.header.frame_id = "odom";
-                                tf_wc.child_frame_id = "camera_0";
+                                tf_wc.header.frame_id = frame_names_.get("odom");
+                                tf_wc.child_frame_id = frame_names_.get("camera_0");
                                 tf_wc.transform.translation.x = T_wc(0, 3);
                                 tf_wc.transform.translation.y = T_wc(1, 3);
                                 tf_wc.transform.translation.z = T_wc(2, 3);
@@ -1553,8 +1563,8 @@ void publishRgb(capture_Image_List_t *stream) {
                     {
                     geometry_msgs::msg::TransformStamped transformStamped;
                     transformStamped.header.stamp = msg.header.stamp;
-                    transformStamped.header.frame_id = "odom";
-                    transformStamped.child_frame_id = "map";
+                    transformStamped.header.frame_id = frame_names_.get("odom");
+                    transformStamped.child_frame_id = frame_names_.get("map");
                     transformStamped.transform.translation.x = msg.pose.pose.position.x;
                     transformStamped.transform.translation.y = msg.pose.pose.position.y;
                     transformStamped.transform.translation.z = msg.pose.pose.position.z;
@@ -1573,8 +1583,8 @@ void publishRgb(capture_Image_List_t *stream) {
                     if (getRosNodeControl()->sendOdomBaseLinkTF()) {
                         geometry_msgs::TransformStamped transformStamped;
                         transformStamped.header.stamp = msg.header.stamp;
-                        transformStamped.header.frame_id = "odom";
-                        transformStamped.child_frame_id = "imu";
+                        transformStamped.header.frame_id = frame_names_.get("odom");
+                        transformStamped.child_frame_id = frame_names_.get("imu");
                         transformStamped.transform.translation.x = msg.pose.pose.position.x;
                         transformStamped.transform.translation.y = msg.pose.pose.position.y;
                         transformStamped.transform.translation.z = msg.pose.pose.position.z;
@@ -1593,8 +1603,8 @@ void publishRgb(capture_Image_List_t *stream) {
 
                             geometry_msgs::TransformStamped tf_til;
                             tf_til.header.stamp = msg.header.stamp;
-                            tf_til.header.frame_id = "imu";
-                            tf_til.child_frame_id = "lidar";
+                            tf_til.header.frame_id = frame_names_.get("imu");
+                            tf_til.child_frame_id = frame_names_.get("lidar");
                             tf_til.transform.translation.x = cached_T_base_lidar_(0, 3);
                             tf_til.transform.translation.y = cached_T_base_lidar_(1, 3);
                             tf_til.transform.translation.z = cached_T_base_lidar_(2, 3);
@@ -1625,8 +1635,8 @@ void publishRgb(capture_Image_List_t *stream) {
 
                             geometry_msgs::TransformStamped tf_wc;
                             tf_wc.header.stamp = msg.header.stamp;
-                            tf_wc.header.frame_id = "odom";
-                            tf_wc.child_frame_id = "camera_0";
+                            tf_wc.header.frame_id = frame_names_.get("odom");
+                            tf_wc.child_frame_id = frame_names_.get("camera_0");
                             tf_wc.transform.translation.x = T_wc(0, 3);
                             tf_wc.transform.translation.y = T_wc(1, 3);
                             tf_wc.transform.translation.z = T_wc(2, 3);
@@ -1703,8 +1713,8 @@ void publishRgb(capture_Image_List_t *stream) {
                     {
                     geometry_msgs::TransformStamped transformStamped;
                     transformStamped.header.stamp = msg.header.stamp;
-                    transformStamped.header.frame_id = "odom";
-                    transformStamped.child_frame_id = "map";
+                    transformStamped.header.frame_id = frame_names_.get("odom");
+                    transformStamped.child_frame_id = frame_names_.get("map");
                     transformStamped.transform.translation.x = msg.pose.pose.position.x;
                     transformStamped.transform.translation.y = msg.pose.pose.position.y;
                     transformStamped.transform.translation.z = msg.pose.pose.position.z;
@@ -1834,6 +1844,8 @@ void publishRgb(capture_Image_List_t *stream) {
     }
 
 private:
+    odin_ros_driver::FrameNames frame_names_;
+
     // Add the following member variables
     std::mutex rgb_queue_mutex_;
     std::deque<ImageConstPtr> rgb_image_queue_;
@@ -1992,8 +2004,8 @@ public:
                         geometry_msgs::msg::TransformStamped tf_til;
                         tf_til.header.stamp.sec = sec;
                         tf_til.header.stamp.nanosec = nanosec;
-                        tf_til.header.frame_id = "imu";
-                        tf_til.child_frame_id = "lidar";
+                        tf_til.header.frame_id = frame_names_.get("imu");
+                        tf_til.child_frame_id = frame_names_.get("lidar");
                         tf_til.transform.translation.x = cached_T_base_lidar_(0, 3);
                         tf_til.transform.translation.y = cached_T_base_lidar_(1, 3);
                         tf_til.transform.translation.z = cached_T_base_lidar_(2, 3);

@@ -1,12 +1,43 @@
 
 # USAGE: ros2 launch odin_ros_driver odin1_ros2.launch.py
 import os
+import tempfile
 import yaml 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def launch_rviz(context):
+    config = LaunchConfiguration('rviz_config').perform(context)
+    prefix = LaunchConfiguration('frame_prefix').perform(context)
+    default_config = os.path.join(
+        get_package_share_directory('odin_ros_driver'), 'config', 'odin_ros2.rviz')
+    if config == default_config and prefix != 'odin1_':
+        # Only adapt our default config; user-supplied RViz files are used verbatim.
+        with open(config) as source:
+            settings = yaml.safe_load(source)
+        names = {f'odin1_{name}': prefix + name
+                 for name in ('odom', 'imu', 'lidar', 'camera_0', 'map')}
+
+        def rename_frames(value):
+            if isinstance(value, dict):
+                return {names.get(key, key): rename_frames(item)
+                        for key, item in value.items()}
+            if isinstance(value, list):
+                return [rename_frames(item) for item in value]
+            return names.get(value, value) if isinstance(value, str) else value
+
+        with tempfile.NamedTemporaryFile(mode='w', prefix='odin_rviz_',
+                                         suffix='.rviz', delete=False) as output:
+            yaml.safe_dump(rename_frames(settings), output)
+            config = output.name
+    return [Node(package='rviz2', executable='rviz2', name='rviz2',
+                 output='screen', arguments=['-d', config])]
 
 def get_odin_runtime_dir():
     # Resolve the writable runtime directory that stores calib.yaml.
@@ -44,6 +75,13 @@ def generate_launch_description():
         default_value=os.path.join(package_dir, 'config', 'odin_ros2.rviz'),
         description='Path to RViz2 config file'
     )
+    use_rviz_arg = DeclareLaunchArgument(
+        'use_rviz', default_value='true', description='Start the Odin RViz window'
+    )
+    frame_prefix_arg = DeclareLaunchArgument(
+        'frame_prefix', default_value='odin1_',
+        description='Prefix for Odin TF and message frame IDs (empty for legacy names)'
+    )
     
     # Create main node
     host_sdk_node = Node(
@@ -53,7 +91,8 @@ def generate_launch_description():
         output='screen',
        # arguments=['--ros-args', '--log-level', 'debug'],
         parameters=[{
-            'config_file': LaunchConfiguration('config_file')
+            'config_file': LaunchConfiguration('config_file'),
+            'frame_prefix': ParameterValue(LaunchConfiguration('frame_prefix'), value_type=str)
         }]
     )
 
@@ -74,6 +113,8 @@ def generate_launch_description():
     with open(reprojection_config_path, 'r') as f:
         reprojection_params = yaml.safe_load(f) 
     reprojection_params['calib_file_path'] = calib_file_path 
+    reprojection_params['frame_prefix'] = ParameterValue(
+        LaunchConfiguration('frame_prefix'), value_type=str)
     cloud_reprojection_node = Node(
         package='odin_ros_driver',
         executable='cloud_reprojection_ros2_node',  
@@ -95,18 +136,17 @@ def generate_launch_description():
     )
 
     # Create RViz2 node - loads specified configuration file
-    rviz_node = Node(
-        package='rviz2',
-        executable='rviz2',
-        name='rviz2',
-        output='screen',
-        arguments=['-d', LaunchConfiguration('rviz_config')]
+    rviz_node = OpaqueFunction(
+        function=launch_rviz,
+        condition=IfCondition(LaunchConfiguration('use_rviz')),
     )
     
     # Create launch description
     ld = LaunchDescription()
     ld.add_action(config_file_arg)
     ld.add_action(rviz_config_arg)  # Add RViz configuration argument
+    ld.add_action(use_rviz_arg)
+    ld.add_action(frame_prefix_arg)
     ld.add_action(host_sdk_node)
     ld.add_action(pcd2depth_node)
     ld.add_action(cloud_reprojection_node)

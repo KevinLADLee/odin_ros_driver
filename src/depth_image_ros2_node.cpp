@@ -147,7 +147,9 @@ void DepthImageRos2Node::syncCallback(const sensor_msgs::msg::PointCloud2::Const
         return;
     }
 
-    publishDepthImage(result.depth_image, cloud_msg->header);
+    auto image_header = color_msg->header;
+    image_header.stamp = cloud_msg->header.stamp;
+    publishDepthImage(result.depth_image, image_header);
     publishDepthCloud(result.colored_cloud, cloud_msg->header);
 }
 
