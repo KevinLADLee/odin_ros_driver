@@ -2495,6 +2495,21 @@ int main(int argc, char *argv[])
     #endif
         std::string config_dir = package_path + "/config";
         std::string config_file = config_dir + "/control_command.yaml";
+        #ifdef ROS2
+            // Honor the launch override. Inferring a source directory from
+            // the working directory can silently load another workspace's
+            // YAML and therefore the wrong timestamp mode.
+            rcl_interfaces::msg::ParameterDescriptor config_descriptor;
+            config_descriptor.read_only = true;
+            config_file = node->declare_parameter<std::string>(
+                "config_file",
+                ament_index_cpp::get_package_share_directory("odin_ros_driver") +
+                    "/config/control_command.yaml",
+                config_descriptor);
+            if (config_file.empty())
+                throw std::invalid_argument("config_file must not be empty");
+            RCLCPP_INFO(node->get_logger(), "Loading control configuration: %s", config_file.c_str());
+        #endif
 
         // Initialize command file path to /tmp/odin_command.txt
         g_command_file_path = "/tmp/odin_command.txt";
